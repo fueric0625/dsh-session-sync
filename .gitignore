@@ -1,0 +1,23 @@
+# Dependencies, coverage and local test output
+node_modules/
+coverage/
+test-results/
+*.log
+
+# Release artifacts are built outside the source tree
+*.zip
+*.sha256
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Editor and operating-system metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Machine-local plugin state must never be committed
+workspace-index.json
+*.local

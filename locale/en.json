@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session sync",
+    "description": "Manually hand off selected DSH workspaces, conversations, and their images/files between computers through an encrypted private Git repository. Upload and download are explicit, incremental updates are encrypted separately, independent continuations stay selectable branches, and local folder bindings can be rebound or undone."
+  }
+}
