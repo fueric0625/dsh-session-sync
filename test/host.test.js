@@ -33,27 +33,60 @@ function credentialRecords() {
 
 function fakeDsh() {
   const workspaces = new Map()
+  const environments = new Map()
   const sessions = new Map()
   const registry = {
+    order: [],
     archivedSessionIds: [],
     pinnedSessionIds: [],
-    list() { return [...workspaces.values()] },
+    environments: {
+      mainDirectory(id) {
+        const environment = environments.get(id)
+        if (!environment) throw new Error(`missing environment ${id}`)
+        return environment.resources[0].path
+      },
+      async setResources(id, resources) {
+        const environment = environments.get(id)
+        if (!environment) throw new Error(`missing environment ${id}`)
+        environment.resources = resources.map(resource => ({ ...resource }))
+        return environment
+      },
+    },
+    list() { return this.order.map(id => workspaces.get(id)) },
     get(id) { return workspaces.get(id) },
+    async resolveByPath(path) {
+      for (const workspace of this.list()) {
+        if (this.environments.mainDirectory(workspace.defaultEnvironmentId) === path) return workspace
+      }
+      return undefined
+    },
     async create(path, title) {
-      for (const workspace of workspaces.values()) if (workspace.path === path) return workspace
+      for (const workspace of this.list()) {
+        if (this.environments.mainDirectory(workspace.defaultEnvironmentId) === path) return workspace
+      }
       const workspace = {
-        id: `workspace-${workspaces.size + 1}`, path, title: title || 'Workspace', sessionIds: [],
+        id: `workspace-${workspaces.size + 1}`, defaultEnvironmentId: `environment-${environments.size + 1}`,
+        title: title || 'Workspace', sessionIds: [],
         getSessionHeaders() { return this.sessionIds.map(id => sessions.get(id)?.header).filter(Boolean) },
         async setTitle(next) { this.title = next },
         async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.unshift(id) },
       }
+      environments.set(workspace.defaultEnvironmentId, {
+        id: workspace.defaultEnvironmentId,
+        resources: [{ kind: 'dir', path }],
+      })
       workspaces.set(workspace.id, workspace)
+      this.order.unshift(workspace.id)
       return workspace
     },
     async archiveSession(id) { if (!registry.archivedSessionIds.includes(id)) registry.archivedSessionIds.push(id) },
     async unarchiveSession(id) { registry.archivedSessionIds = registry.archivedSessionIds.filter(item => item !== id) },
     async pinSession(id) { if (!registry.pinnedSessionIds.includes(id)) registry.pinnedSessionIds.push(id) },
-    async delete(id) { return workspaces.delete(id) },
+    async delete(id) {
+      const deleted = workspaces.delete(id)
+      if (deleted) this.order = this.order.filter(item => item !== id)
+      return deleted
+    },
   }
   const persistence = {
     async stat(id) {
@@ -92,7 +125,7 @@ function fakeDsh() {
   }
   const credentials = credentialRecords()
   return {
-    registry, persistence, data, agents, credentials, sessions,
+    registry, environments, persistence, data, agents, credentials, sessions,
     ctx: {
       credentials, workspaceRegistry: registry, sessionPersistence: persistence, sessionData: data, agents, sessionController,
       logger: () => ({ warn() {} }),
@@ -165,7 +198,10 @@ test('a local workspace becomes a bound logical workspace on first upload and se
   execFileSync('git', ['init', '--bare', remote])
   const fake = fakeDsh()
   const native = await fake.registry.create('C:\\first-project', 'First project')
-  fake.sessions.set('native-1', { header: { id: 'native-1', version: 1, createdAt: 100, cwd: native.path }, events: turn(0, 1, 'first prompt') })
+  fake.sessions.set('native-1', {
+    header: { id: 'native-1', version: 1, createdAt: 100, cwd: fake.environments.get(native.defaultEnvironmentId).resources[0].path },
+    events: turn(0, 1, 'first prompt'),
+  })
   native.sessionIds.push('native-1')
   const engine = await new SessionSyncEngine({ root: join(root, 'engine'), credentials: credentialAdapter(fake.ctx) }).init()
   const host = createHost(fake.ctx, engine)
@@ -207,7 +243,7 @@ test('rebinding changes only the local directory, ignores pre-existing private s
   // A folder already used on this machine may contain private conversations.
   const target = await fake.registry.create(pathB, 'User project B')
   fake.sessions.set('private-existing', {
-    header: { id: 'private-existing', version: 1, createdAt: 10, cwd: target.path },
+    header: { id: 'private-existing', version: 1, createdAt: 10, cwd: fake.environments.get(target.defaultEnvironmentId).resources[0].path },
     events: turn(0, 1, 'private pre-existing conversation'),
   })
   target.sessionIds.push('private-existing')
@@ -252,6 +288,45 @@ test('rebinding changes only the local directory, ignores pre-existing private s
   const uploaded = await host.upload({ destinationId: destination.id })
   assert.equal(uploaded.uploadedPacks, 1)
   await assert.rejects(() => host.undoLastLocal({ destinationId: destination.id }), error => error.code === 'undo-not-found')
+})
+
+test('a rebind resolves a target directory shared by several DSH 0.4 workspaces to the first one in registry order', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-session-sync-shared-dir-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const remote = join(root, 'remote.git')
+  execFileSync('git', ['init', '--bare', remote])
+  await sourceUpload(root, remote, turn(0, 1, 'shared conversation'))
+  const originalPath = join(root, 'original-folder')
+  const targetPath = join(root, 'shared-target')
+  const movedAwayPath = join(root, 'moved-away')
+  await mkdir(originalPath)
+  await mkdir(targetPath)
+  await mkdir(movedAwayPath)
+
+  const fake = fakeDsh()
+  const engine = await new SessionSyncEngine({ root: join(root, 'engine'), credentials: credentialAdapter(fake.ctx) }).init()
+  const host = createHost(fake.ctx, engine)
+  const connection = await host.addConnection({ label: 'local', remoteUrl: remote, token: 'dummy' })
+  const destination = await host.addDestination({ connectionId: connection.id, name: 'shared', passphrase: 'correct horse battery staple' })
+  await host.download({ destinationId: destination.id })
+  const workspaceId = (await host.status()).destinations.find(item => item.id === destination.id).workspaces[0].id
+  await host.bindWorkspace({ destinationId: destination.id, workspaceId, path: originalPath })
+
+  const older = await fake.registry.create(targetPath, 'Older workspace')
+  await fake.registry.environments.setResources(older.defaultEnvironmentId, [{ kind: 'dir', path: movedAwayPath }])
+  const newer = await fake.registry.create(targetPath, 'Newer workspace')
+  assert.notEqual(older.id, newer.id)
+  assert.equal(fake.registry.list()[0].id, newer.id)
+  assert.equal((await fake.registry.resolveByPath(targetPath)).id, newer.id)
+
+  const preview = await host.rebindPreview({ destinationId: destination.id, workspaceId, path: targetPath })
+  assert.equal(preview.canApply, true)
+  assert.equal(preview.toLocalWorkspaceId, newer.id)
+  assert.equal(preview.toPath, targetPath)
+  const rebound = await host.rebindWorkspace({ destinationId: destination.id, workspaceId, path: targetPath })
+  assert.equal(rebound.local.warnings.length, 0)
+  assert.equal(rebound.status.destinations.find(item => item.id === destination.id).bindings[workspaceId].localWorkspaceId, newer.id)
+  assert.equal(fake.sessions.get(rebound.local.created[0].localSessionId).header.cwd, targetPath)
 })
 
 test('title-only edits travel in both directions, update existing native copies, and a stale local copy cannot revert a remote title', async t => {

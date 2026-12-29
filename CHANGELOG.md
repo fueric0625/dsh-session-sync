@@ -2,6 +2,18 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的组织方式，版本号采用语义化版本格式。
 
+## [0.6.0] - 2026-12-29
+
+### Changed
+
+- 适配 DeepSeek Harness `0.4.0-rc.1`：工作区目录改为从其默认环境的主目录读取，不再访问已移除的 `Workspace.path`。
+- 选择已有本机目录时改用 `workspaceRegistry.resolveByPath()`，遵循 DSH 0.4 的注册顺序；多个工作区共用同一主目录时使用注册顺序中的第一个。
+- 插件清单要求更新为 `engines.dsh: ^0.4.0-rc.1`。同步协议、共享格式与本机同步数据格式不变，无需手动迁移。
+
+### Fixed
+
+- 修复 DSH 0.4 下因插件清单版本不兼容导致插件被跳过、无法加载的问题。
+
 ## [0.5.0] - 2026-12-23
 
 ### Added

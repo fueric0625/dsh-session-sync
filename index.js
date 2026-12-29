@@ -89,6 +89,8 @@ function createHost(ctx, engine, workspaceIndex = null) {
     operationQueue = current.catch(() => {})
     return current
   }
+  // DSH 0.4 moved a workspace's directory into its default environment.
+  const workspacePath = workspace => ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)
 
   const nativeWorkspaces = () => {
     const archived = new Set(ctx.workspaceRegistry.archivedSessionIds ?? [])
@@ -96,7 +98,7 @@ function createHost(ctx, engine, workspaceIndex = null) {
     return ctx.workspaceRegistry.list().map(workspace => {
       const accounts = workspace.getSessionHeaders?.().map(header => header.id) ?? []
       return {
-        id: workspace.id, title: workspace.title, path: workspace.path, status: 'recorded',
+        id: workspace.id, title: workspace.title, path: workspacePath(workspace), status: 'recorded',
         sessionCount: accounts.length,
         sessions: accounts.map(id => ({ id, archived: archived.has(id), pinned: pinned.has(id) })),
         archived, pinned,
@@ -225,7 +227,7 @@ function createHost(ctx, engine, workspaceIndex = null) {
         })
       }
       const result = await engine.captureWorkspace(destinationId, {
-        localWorkspaceId, localPath: workspace.path, title: workspace.title, sessions,
+        localWorkspaceId, localPath: workspacePath(workspace), title: workspace.title, sessions,
       })
       summary.push({ localWorkspaceId, title: workspace.title, ...result })
     }
@@ -348,8 +350,9 @@ function createHost(ctx, engine, workspaceIndex = null) {
       if (cause?.code === 'directory-not-found') throw cause
       throw error('The selected local directory does not exist.', 'directory-not-found', 400)
     }
-    const native = ctx.workspaceRegistry.list().find(workspace =>
-      workspace.path.toLowerCase() === resolved.toLowerCase()) ?? null
+    // Several 0.4 workspaces may start in one directory; resolveByPath picks
+    // the first one in registry order, matching DSH's own "new session" rule.
+    const native = await ctx.workspaceRegistry.resolveByPath(resolved) ?? null
     return { path: resolved, native }
   }
 
@@ -392,7 +395,8 @@ function createHost(ctx, engine, workspaceIndex = null) {
     return {
       destinationId, logicalWorkspaceId: logical.id, workspaceTitle: logical.title,
       fromPath: oldBinding.localPath, fromLocalWorkspaceId: oldBinding.localWorkspaceId,
-      toPath: target.native?.path ?? target.path, toLocalWorkspaceId: target.native?.id ?? null,
+      toPath: target.native ? workspacePath(target.native) : target.path,
+      toLocalWorkspaceId: target.native?.id ?? null,
       targetTitle: target.native?.title ?? null, targetExists: !!target.native,
       existingSessionCount: eligible.filter(header => !archived.has(header.id)).length,
       ignoredSessionIds: eligible.map(header => header.id),
@@ -425,7 +429,7 @@ function createHost(ctx, engine, workspaceIndex = null) {
     const record = await engine.beginUndo(destinationId, {
       kind: 'rebind',
       summary: {
-        title: logical.title, fromPath: preview.fromPath, toPath: target.path,
+        title: logical.title, fromPath: preview.fromPath, toPath: workspacePath(target),
         workspaceId: logical.id,
       },
       before: {
@@ -435,7 +439,7 @@ function createHost(ctx, engine, workspaceIndex = null) {
     })
     try {
       await engine.bindWorkspace(destinationId, logical.id, {
-        localWorkspaceId: target.id, localPath: target.path, ignoredSessionIds: preview.ignoredSessionIds,
+        localWorkspaceId: target.id, localPath: workspacePath(target), ignoredSessionIds: preview.ignoredSessionIds,
       })
       const local = await materializeDestination(destinationId, {
         forceWorkspaceId: logical.id, archiveOldMaterialized: input.archiveOldMaterialized !== false,
@@ -616,14 +620,15 @@ function createHost(ctx, engine, workspaceIndex = null) {
       assert(logical, 'Synced workspace was not found', 'workspace-not-found', 404)
       assert(typeof input.path === 'string' && input.path.trim(), 'Choose an existing local directory for this workspace')
       const native = await ctx.workspaceRegistry.create(input.path, logical.title)
+      const localPath = workspacePath(native)
       const ignoredSessionIds = native.getSessionHeaders()
         .filter(header => !header.origin && !header.delegationDepth)
         .map(header => header.id)
       await engine.bindWorkspace(destinationId, logical.id, {
-        localWorkspaceId: native.id, localPath: native.path, ignoredSessionIds,
+        localWorkspaceId: native.id, localPath, ignoredSessionIds,
       })
       const local = await materializeDestination(destinationId)
-      return { localWorkspaceId: native.id, path: native.path, local, status: await updateStatus() }
+      return { localWorkspaceId: native.id, path: localPath, local, status: await updateStatus() }
     }),
 
     branchPreview: async input => {
